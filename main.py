@@ -1,154 +1,139 @@
+"""Enhanced Todo List: tkinter front end. Storage and ordering live in todo_core.py."""
+
 import tkinter as tk
-from tkinter import messagebox
-import json
 from functools import partial
-from datetime import datetime
+from pathlib import Path
+from tkinter import messagebox
 
-SAVE_FILE = "todo_list.json"
+from todo_core import FILTERS, describe, is_overdue, load_tasks, make_task, save_tasks, visible_tasks
 
-# Priority Sorting Helper
-PRIORITY_ORDER = {"High": 1, "Medium": 2, "Low": 3}
+SAVE_FILE = Path(__file__).resolve().parent / "todo_list.json"
+PLACEHOLDERS = {"name": "Task name", "deadline": "YYYY-MM-DD (optional)"}
 
-# Load tasks from the save file
-def load_tasks():
-    try:
-        with open(SAVE_FILE, "r") as file:
-            return json.load(file)
-    except FileNotFoundError:
-        return []
 
-# Save tasks to the save file
-def save_tasks(tasks):
-    with open(SAVE_FILE, "w") as file:
-        json.dump(tasks, file)
+class TodoApp:
+    def __init__(self, root: tk.Tk, save_file: Path = SAVE_FILE):
+        self.root = root
+        self.save_file = save_file
+        self.tasks = load_tasks(save_file)
+        self.current_filter = "All"
 
-# Add a new task
-def add_task():
-    task_name = task_entry.get().strip()
-    priority = priority_var.get()
-    deadline = deadline_entry.get().strip()
+        root.title("Enhanced Todo List App")
+        root.minsize(520, 300)
 
-    if not task_name:
-        messagebox.showwarning("Input Error", "Task name cannot be empty!")
-        return
+        input_frame = tk.Frame(root)
+        input_frame.pack(pady=10, padx=10, fill="x")
 
-    if deadline:
+        self.task_entry = self._entry_with_placeholder(input_frame, PLACEHOLDERS["name"], 28)
+        self.deadline_entry = self._entry_with_placeholder(input_frame, PLACEHOLDERS["deadline"], 20)
+
+        self.priority_var = tk.StringVar(value="Medium")
+        tk.OptionMenu(input_frame, self.priority_var, "High", "Medium", "Low").pack(side="left", padx=5)
+        tk.Button(input_frame, text="Add Task", command=self.add_task).pack(side="left", padx=5)
+        self.task_entry.bind("<Return>", lambda _e: self.add_task())
+        self.deadline_entry.bind("<Return>", lambda _e: self.add_task())
+
+        filter_frame = tk.Frame(root)
+        filter_frame.pack(pady=5)
+        tk.Label(filter_frame, text="Filter Tasks:").pack(side="left", padx=5)
+        self.filter_buttons = {}
+        for name in FILTERS:
+            btn = tk.Button(filter_frame, text=name, command=partial(self.set_filter, name))
+            btn.pack(side="left", padx=5)
+            self.filter_buttons[name] = btn
+
+        self.task_frame = tk.Frame(root)
+        self.task_frame.pack(pady=10, padx=10, fill="both", expand=True)
+        self.refresh()
+
+    # placeholder text that disappears on focus and is never saved as a value
+    def _entry_with_placeholder(self, parent, text, width):
+        entry = tk.Entry(parent, width=width, fg="grey")
+        entry.insert(0, text)
+        entry.placeholder = text
+
+        def on_focus_in(_e):
+            if entry.get() == text and entry.cget("fg") == "grey":
+                entry.delete(0, tk.END)
+                entry.config(fg="black")
+
+        def on_focus_out(_e):
+            if not entry.get():
+                entry.insert(0, text)
+                entry.config(fg="grey")
+
+        entry.bind("<FocusIn>", on_focus_in)
+        entry.bind("<FocusOut>", on_focus_out)
+        entry.pack(side="left", padx=5)
+        return entry
+
+    @staticmethod
+    def _value(entry) -> str:
+        value = entry.get().strip()
+        return "" if value == entry.placeholder and entry.cget("fg") == "grey" else value
+
+    @staticmethod
+    def _reset(entry) -> None:
+        entry.delete(0, tk.END)
+        entry.insert(0, entry.placeholder)
+        entry.config(fg="grey")
+
+    def add_task(self) -> None:
         try:
-            datetime.strptime(deadline, "%Y-%m-%d")
-        except ValueError:
-            messagebox.showwarning("Input Error", "Invalid date format! Use YYYY-MM-DD.")
+            task = make_task(self._value(self.task_entry), self.priority_var.get(), self._value(self.deadline_entry))
+        except ValueError as exc:
+            messagebox.showwarning("Input Error", str(exc))
             return
+        self.tasks.append(task)
+        self._save_and_refresh()
+        self._reset(self.task_entry)
+        self._reset(self.deadline_entry)
+        self.root.focus()
 
-    tasks.append({"name": task_name, "priority": priority, "deadline": deadline, "completed": False})
-    save_tasks(tasks)
-    update_task_list()
-    task_entry.delete(0, tk.END)
-    deadline_entry.delete(0, tk.END)
+    def remove_task(self, index: int) -> None:
+        if messagebox.askyesno("Remove task", f"Remove “{self.tasks[index]['name']}”?"):
+            self.tasks.pop(index)
+            self._save_and_refresh()
 
-# Remove a task
-def remove_task(index):
-    tasks.pop(index)
-    save_tasks(tasks)
-    update_task_list()
+    def mark_complete(self, index: int) -> None:
+        self.tasks[index]["completed"] = True
+        self._save_and_refresh()
 
-# Mark a task as complete
-def mark_complete(index):
-    tasks[index]["completed"] = True
-    save_tasks(tasks)
-    update_task_list()
+    def set_filter(self, name: str) -> None:
+        self.current_filter = name
+        self.refresh()
 
-# Sort tasks by priority and completion status
-def sort_tasks():
-    tasks.sort(key=lambda x: (x["completed"], PRIORITY_ORDER[x["priority"]], x["deadline"] or ""))
+    def _save_and_refresh(self) -> None:
+        try:
+            save_tasks(self.save_file, self.tasks)
+        except OSError as exc:
+            messagebox.showerror("Save failed", f"Could not save tasks: {exc}")
+        self.refresh()
 
-# Filter tasks based on the current filter type
-def filter_tasks(filter_type):
-    global current_filter
-    current_filter = filter_type
-    update_task_list()
+    def refresh(self) -> None:
+        for name, btn in self.filter_buttons.items():
+            btn.config(relief="sunken" if name == self.current_filter else "raised")
+        for widget in self.task_frame.winfo_children():
+            widget.destroy()
 
-# Update the task list in the GUI
-def update_task_list():
-    sort_tasks()
+        rows = visible_tasks(self.tasks, self.current_filter)
+        if not rows:
+            tk.Label(self.task_frame, text="No tasks here yet.", fg="grey").pack(pady=10)
+        for index, task in rows:
+            row = tk.Frame(self.task_frame)
+            row.pack(fill="x", pady=2)
+            colour = "red" if is_overdue(task) else ("grey" if task["completed"] else "black")
+            tk.Label(row, text=describe(task), anchor="w", fg=colour).pack(side="left", fill="x", expand=True)
+            tk.Button(row, text="Remove", command=partial(self.remove_task, index)).pack(side="right", padx=5)
+            if not task["completed"]:
+                tk.Button(row, text="Complete", command=partial(self.mark_complete, index)).pack(side="right", padx=5)
 
-    for widget in task_frame.winfo_children():
-        widget.destroy()
 
-    for index, task in enumerate(tasks):
-        if current_filter == "Completed" and not task["completed"]:
-            continue
-        if current_filter == "Pending" and task["completed"]:
-            continue
+def main() -> None:
+    root = tk.Tk()
+    TodoApp(root)
+    root.mainloop()
 
-        task_text = f"{task['name']} ({task['priority']})"
-        if task["deadline"]:
-            today = datetime.today().strftime("%Y-%m-%d")
-            if task["deadline"] < today and not task["completed"]:
-                task_text += f" [Overdue: {task['deadline']}]"
-            elif task["deadline"] >= today and not task["completed"]:
-                task_text += f" [Due: {task['deadline']}]"
 
-        if task["completed"]:
-            task_text += " ✓"
-
-        task_label = tk.Label(task_frame, text=task_text, anchor="w")
-        task_label.pack(fill="x", padx=5, pady=2)
-
-        if not task["completed"]:
-            complete_button = tk.Button(task_frame, text="Complete", command=partial(mark_complete, index))
-            complete_button.pack(side="right", padx=5)
-
-        remove_button = tk.Button(task_frame, text="Remove", command=partial(remove_task, index))
-        remove_button.pack(side="right", padx=5)
-
-# Global variables for tasks and filter
-tasks = load_tasks()
-current_filter = "All"
-
-# GUI Setup
-root = tk.Tk()
-root.title("Enhanced Todo List App")
-
-# Input Frame
-input_frame = tk.Frame(root)
-input_frame.pack(pady=10)
-
-task_entry = tk.Entry(input_frame, width=25)
-task_entry.pack(side="left", padx=5)
-task_entry.insert(0, "Task Name")
-
-deadline_entry = tk.Entry(input_frame, width=15)
-deadline_entry.pack(side="left", padx=5)
-deadline_entry.insert(0, "YYYY-MM-DD")
-
-priority_var = tk.StringVar(value="Medium")
-priority_menu = tk.OptionMenu(input_frame, priority_var, "High", "Medium", "Low")
-priority_menu.pack(side="left", padx=5)
-
-add_button = tk.Button(input_frame, text="Add Task", command=add_task)
-add_button.pack(side="left", padx=5)
-
-# Filter Frame
-filter_frame = tk.Frame(root)
-filter_frame.pack(pady=5)
-
-filter_label = tk.Label(filter_frame, text="Filter Tasks:")
-filter_label.pack(side="left", padx=5)
-
-all_button = tk.Button(filter_frame, text="All", command=lambda: filter_tasks("All"))
-all_button.pack(side="left", padx=5)
-
-pending_button = tk.Button(filter_frame, text="Pending", command=lambda: filter_tasks("Pending"))
-pending_button.pack(side="left", padx=5)
-
-completed_button = tk.Button(filter_frame, text="Completed", command=lambda: filter_tasks("Completed"))
-completed_button.pack(side="left", padx=5)
-
-# Task List Frame
-task_frame = tk.Frame(root)
-task_frame.pack(pady=10, fill="x")
-
-update_task_list()
-
-# Start the GUI loop
-root.mainloop()
+if __name__ == "__main__":
+    main()
